@@ -96,27 +96,37 @@
   });
   sync();
 })();
-// The matrix is always visible. The dialog only magnifies the selected cell.
+// Draw the selected region from the decoded sheet. No additional image request.
 (() => {
   const section = document.getElementById('dimensions');
   const headers = section.querySelectorAll('.dim-heads th');
   const viewer = document.getElementById('dim-dialog');
-  const picture = viewer.querySelector('img');
-  section.addEventListener('click', event => {
+  const picture = document.getElementById('dim-focus-img');
+  const ctx = picture.getContext('2d');
+  let pending;
+  section.addEventListener('click', async event => {
     const tile = event.target.closest('.dim-tile');
     if (!tile) return;
-    const header = headers[tile.closest('td').cellIndex];
-    const thumb = tile.querySelector('img');
+    const sheet = tile.closest('.dim-sheet').querySelector('img');
+    const row = Number(tile.dataset.row), col = Number(tile.dataset.col);
+    const header = headers[col];
+    pending = tile;
+    if (!sheet.complete || !sheet.naturalWidth) {
+      sheet.loading = 'eager';
+      try { await sheet.decode(); } catch { return; }
+    }
+    if (pending !== tile || viewer.open) return;
+    const w = sheet.naturalWidth / 4, h = sheet.naturalHeight / 3;
+    ctx.drawImage(sheet, (col % 4) * w, row * h, w, h, 0, 0, picture.width, picture.height);
     viewer.querySelector('#dim-name').textContent = header.lastElementChild.textContent;
     viewer.querySelector('#dim-en').textContent = header.firstElementChild.textContent;
     viewer.querySelector('#dim-detail').textContent = header.dataset.note;
-    picture.alt = thumb.alt;
-    picture.src = thumb.src;
+    picture.setAttribute('aria-label',tile.getAttribute('aria-label'));
     viewer.showModal();
   });
   viewer.querySelector('#dim-close').addEventListener('click', () => viewer.close());
   viewer.addEventListener('click', e => {
     if (e.target === viewer || e.target === picture) viewer.close();
   });
-  viewer.addEventListener('close', () => picture.removeAttribute('src'));
+  viewer.addEventListener('close', () => { pending = null; });
 })();

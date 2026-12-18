@@ -100,9 +100,17 @@ function getAtomicActions(r){
  return {names:[...names],inferred};
 }
 function atomicMarkup(r){
- const {names,inferred}=getAtomicActions(r);
+ const {names}=getAtomicActions(r);
  const relevant=ATOMIC_ACTIONS.filter(([name])=>names.includes(name));
- return `<section class="atomic-section" aria-label="原子动作参考"><div class="atomic-heading"><div><span class="section-number">ATOMIC ACTIONS</span><h5>工序中的原子动作</h5></div><span class="atomic-count">${relevant.length?relevant.length+' 个候选动作':'动作词表参考'}</span></div><p class="atomic-intro">${inferred?'当前描述较简略，以下为该工序类别的动作参考，需结合视频确认。':'依据工序名称与描述整理的候选动作，不表示执行顺序或视频标注结果。'}左右手可同时执行不同动作。</p>${relevant.length?`<dl class="atomic-grid">${relevant.map(([name,meaning])=>`<div><dt>${name}</dt><dd>${meaning}</dd></div>`).join('')}</dl>`:'<p class="atomic-intro">当前文字不足以确定具体动作，可参照下方词表结合现场视频标注。</p>'}<details class="atomic-dictionary"><summary>查看全部 14 个原子动作及含义</summary><dl class="atomic-grid">${ATOMIC_ACTIONS.map(([name,meaning])=>`<div><dt>${name}</dt><dd>${meaning}</dd></div>`).join('')}</dl></details></section>`;
+ const grid=items=>`<dl class="atomic-grid">${items.map(([name,meaning])=>`<div><dt>${name}</dt><dd>${meaning}</dd></div>`).join('')}</dl>`;
+ return `<section class="atomic-section" aria-label="原子动作">
+   <div class="atomic-heading">
+    <div><span class="section-number">ATOMIC ACTIONS</span><h5>工序中的原子动作</h5></div>
+    ${relevant.length?`<span class="atomic-count">${relevant.length} 个动作</span>`:''}
+   </div>
+   ${relevant.length?grid(relevant):''}
+   <details class="atomic-dictionary"><summary>查看全部 ${ATOMIC_ACTIONS.length} 个原子动作及含义</summary>${grid(ATOMIC_ACTIONS)}</details>
+ </section>`;
 }
 
 // Count scene records once per action, using the same labels as each task card.
@@ -118,105 +126,246 @@ function summarizeActions(rows){
   assignments:actions.reduce((sum,a)=>sum+a.total,0),referenceScenes:records.filter(r=>r.inferred).length};
 }
 let actionSort='frequency',activeAction=null;
-// The wheel follows the action dictionary clockwise. Sorting the companion
-// table never moves the labels or changes the denominator.
-const actionStats=summarizeActions(DATA.rows);
-function atomicWheel(stats,chosen){
- const point=(deg,r)=>{
-   const a=deg*Math.PI/180;
-   return [Math.sin(a)*r,-Math.cos(a)*r].map(n=>+n.toFixed(3)).join(' ');
- };
- const band=(a,b,r,s)=>`M${point(a,r)} L${point(a,s)} A${s} ${s} 0 0 1 ${point(b,s)} L${point(b,r)} A${r} ${r} 0 0 0 ${point(a,r)} Z`;
- const turn=360/stats.actions.length;
- const base=165,unit=164/Math.max(1,...stats.actions.map(a=>a.total));
- // Allow room for the outer labels if a later snapshot has a different leading action.
- const bounds=[-318,-325,386,296];
- const slices=stats.actions.map(a=>{
-   const mid=a.order*turn,lo=mid-turn/2+.56,hi=mid+turn/2-.56;
-   const joint=base+unit*a.direct,tip=base+unit*a.total;
-   const [x,y]=point(mid,tip+24).split(' ').map(Number);
-   bounds[0]=Math.min(bounds[0],x-29);
-   bounds[1]=Math.min(bounds[1],y-22);
-   bounds[2]=Math.max(bounds[2],x+29);
-   bounds[3]=Math.max(bounds[3],y+22);
-   const path=(k,r,s)=>s>r?`<path class="aw-${k}" d="${band(lo+.55,hi-.55,r,s)}"/>`:'';
-   return `<g class="aw-slice${a.name===chosen?.name?' is-selected':''}" data-spoke="${a.order}">
-     <path class="aw-track" d="${band(lo,hi,89,156)}"/>
-     ${path('source',base,joint)}${path('family',joint,tip)}
-     <text class="aw-name" transform="translate(${point(mid,123)})" dy=".35em">${esc(a.name)}</text>
-     <text class="aw-total" transform="translate(${point(mid,tip+24)})" dy=".35em">${a.total}</text>
-     <path class="aw-hit" d="${band(lo,hi,88,tip+40)}"/>
-   </g>`;
- }).join('');
- return `<div class="aw-plot">
-  <svg class="aw-wheel" viewBox="${bounds[0]} ${bounds[1]} ${bounds[2]-bounds[0]} ${bounds[3]-bounds[1]}" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="aw-title aw-description">
-    <title id="aw-title">原子动作覆盖的场景数</title>
-    <desc id="aw-description">按动作词表顺时针排列，每根柱按场景数线性绘制。蓝色为文字推导，赭色为任务族参考。各动作明细见附表。</desc>
-    <g text-anchor="middle">
-      ${slices}
-      <text class="aw-center" y="6">${stats.assignments}</text>
-      <text class="aw-center-note" y="37">场景 × 动作关联</text>
-    </g>
-  </svg>
-  <div class="aw-legend"><span><i class="aw-blue"></i>文字推导</span><span><i class="aw-ochre"></i>任务族参考</span></div>
- </div>`;
+// Each leaf is one dictionary action. Colour groups only organize this view;
+// the original action rules and scene taxonomy are shared with the task cards.
+const actionStats = summarizeActions(DATA.rows);
+const actionBands = [
+ {id:'grip', name:'持握', names:['抓取','保持']},
+ {id:'force',name:'施力', names:['按压','拉动','推动']},
+ {id:'ends', name:'操作起止',names:['接近','释放','撤离']},
+ {id:'fit',  name:'插拔', names:['插入','拔出']},
+ {id:'move', name:'移动与放置',names:['移动','放置']},
+ {id:'pose', name:'位姿调整', names:['对齐','旋转']}
+].map(b=>{
+ const members=b.names.map(name=>actionStats.actions.find(a=>a.name===name));
+ return {...b,members,total:members.reduce((n,a)=>n+a.total,0)};
+});
+const bandOf = a=>actionBands.find(b=>b.members.includes(a));
+const actionPercent = (n,d=actionStats.records.length)=>d?(100*n/d).toFixed(1)+'%':'0.0%';
+const actionById = n=>actionStats.actions[Number(n)];
+function actionAttrs(a){
+ return `data-pick-action="${a.order}" aria-expanded="false" aria-controls="action-distribution-detail" aria-label="${esc(a.name)}，${a.total} 个场景，覆盖率 ${actionPercent(a.total)}。查看含义和工序"`;
 }
-function actionDistributionMarkup(){
- const stats=actionStats,denominator=stats.records.length;
- const actions=stats.actions.slice().sort(actionSort==='frequency'?(a,b)=>b.total-a.total||a.order-b.order:(a,b)=>a.order-b.order);
- const percent=n=>denominator?(n/denominator*100).toFixed(1):'0.0';
- const chosen=stats.actions.find(a=>a.name===activeAction);
- const rows=actions.map(a=>`<tr class="${a===chosen?'is-selected':''}" data-rank="${a.order}">
-   <th scope="row"><button type="button" class="action-bar" data-action-name="${esc(a.name)}" aria-expanded="${a===chosen}" aria-controls="action-distribution-detail" aria-label="查看${esc(a.name)}对应的 ${a.total} 个场景">${esc(a.name)}</button></th>
-   <td>${a.direct}</td><td>${a.reference}</td><td>${a.total}</td><td>${percent(a.total)}%</td>
+
+function actionTableRows(){
+ const entries=actionStats.actions.slice();
+ if(actionSort==='frequency')entries.sort((a,b)=>b.total-a.total||a.order-b.order);
+ return entries.map(a=>`<tr data-rank="${a.order}" class="${a.name===activeAction?'is-selected':''}">
+   <th scope="row"><button type="button" class="action-bar" data-action-name="${esc(a.name)}" ${actionAttrs(a)}><i class="tm-dot tm-${bandOf(a).id}"></i>${esc(a.name)}</button></th>
+   <td>${a.total}</td><td>${actionPercent(a.total)}</td>
  </tr>`).join('');
- return `<section class="action-distribution aw-panel" aria-label="原子动作场景分布">
-   <div class="aw-layout">
-    ${atomicWheel(stats,chosen)}
-    <div class="aw-side">
-     <div class="aw-tools">
-       <span>已覆盖动作 <b>${actions.filter(a=>a.total).length}</b> / ${actions.length}</span>
-       <label>表格排序<select data-action-sort aria-label="动作分布表排序"><option value="frequency" ${actionSort==='frequency'?'selected':''}>场景数降序</option><option value="dictionary" ${actionSort==='dictionary'?'selected':''}>动作词表顺序</option></select></label>
-     </div>
-     <table class="aw-table" aria-label="原子动作的标签来源、场景数与覆盖率" aria-describedby="aw-note">
-       <thead><tr><th scope="col">原子动作</th><th scope="col">文字推导</th><th scope="col">任务族参考</th><th scope="col">场景数</th><th scope="col">覆盖率</th></tr></thead>
-       <tbody>${rows}</tbody>
-     </table>
-    </div>
-   </div>
-   <div id="action-distribution-detail" class="distribution-detail" ${chosen?'':'hidden'}>${chosen?`<div class="distribution-detail-heading"><div><strong>${esc(chosen.name)}</strong><span>${esc(chosen.meaning)}</span></div><button type="button" data-close-action aria-label="收起动作对应工序">收起 ×</button></div><p>${chosen.total} 个对应场景 · 文字推导 ${chosen.direct} / 任务族参考 ${chosen.reference}</p><div class="distribution-task-list">${chosen.matches.length?chosen.matches.map(({row,inferred})=>`<button type="button" data-distribution-task="${esc(row.id)}" data-source-row="${row.sourceRow}"><span>${esc(row.name)}<small>${esc(row.id)} · ${esc(DATA.groups[row.group].name)}</small></span><em>${inferred?'任务族参考':'文字推导'}</em><span aria-hidden="true">↗</span></button>`).join(''):'<p>当前清单中暂无含此动作标签的场景。</p>'}</div>`:''}</div>
-  </section>`;
 }
-function bindActionDistribution(){
- const panel=$('.aw-panel');if(!panel)return;
- const stats=actionStats;
- $('#action-overview').textContent=`${stats.tagged} 个带动作标签的场景 · ${stats.assignments} 条关联`;
- $('#aw-note').textContent=`柱长表示包含该候选动作的场景数，覆盖率以全部 ${stats.records.length} 个已归类场景为分母。同一场景可包含多个动作，每个动作只计一次。其中 ${stats.referenceScenes} 个场景采用任务族参考标签。`;
- function refresh(focusSelector){
-  panel.outerHTML=actionDistributionMarkup();bindActionDistribution();
-  if(focusSelector)$(focusSelector)?.focus({preventScroll:true});
- }
- panel.querySelector('[data-action-sort]').onchange=e=>{actionSort=e.target.value;refresh('[data-action-sort]')};
- const highlight=(n,on)=>{
-   for(const el of panel.querySelectorAll(`[data-spoke="${n}"],[data-rank="${n}"]`))el.classList.toggle('is-highlighted',on);
+
+function actionDistributionMarkup(){
+ const {actions,assignments,records}=actionStats;
+ const covered=actions.filter(a=>a.total).length, coverage=actionPercent(covered,actions.length);
+ const tiles=actionBands.map(b=>b.members.filter(a=>a.total).map(a=>
+   `<button type="button" class="tm-tile tm-${b.id}" ${actionAttrs(a)} data-leaf="${a.order}">
+      <strong>${esc(a.name)}</strong><span>${a.total}<small> 个场景</small></span>
+    </button>`).join('')).join('');
+ const empty=actions.filter(a=>!a.total).map(a=>
+   `<button type="button" class="tm-zero" ${actionAttrs(a)}><i class="tm-dot"></i>${esc(a.name)} <span>0</span></button>`).join('');
+ const legend=actionBands.filter(b=>b.total).map(b=>
+   `<span class="tm-key tm-${b.id}"><i class="tm-dot"></i>${esc(b.name)} <span>${b.total}</span></span>`).join('');
+ return `<section class="action-distribution tm-panel" aria-label="原子动作场景分布">
+  <div class="tm-overview" id="action-overview">
+   <div>
+    <div class="tm-kicker">动作标签 <span>${records.length} 个场景</span></div>
+    <div class="tm-count">${assignments}<small>条关联</small></div>
+    <p>平均每个场景 ${records.length?(assignments/records.length).toFixed(2):'0'} 个标签</p>
+   </div>
+   <div>
+    <div class="tm-kicker">动作词表覆盖率</div>
+    <div class="tm-count">${coverage}</div>
+    <div class="tm-track" aria-hidden="true"><span style="width:${coverage}"></span></div>
+    <p>已覆盖 ${covered} / ${actions.length} 种动作</p>
+   </div>
+  </div>
+  <div id="tm-plot" role="group" aria-label="按场景数分配面积的原子动作矩形树图">
+   <div class="tm-map">${tiles}</div>
+   <div class="tm-tip" id="tm-tip" role="tooltip" hidden></div>
+  </div>
+  <div id="tm-data" hidden>
+   <div class="tm-table-tools">
+    <span>原子动作明细</span>
+    <label>排序<select data-action-sort aria-label="动作分布表排序"><option value="frequency">场景数降序</option><option value="dictionary">动作词表顺序</option></select></label>
+   </div>
+   <table class="aw-table" aria-label="原子动作的场景数与覆盖率">
+    <thead><tr><th scope="col">原子动作</th><th scope="col">场景数</th><th scope="col">覆盖率</th></tr></thead>
+    <tbody>${actionTableRows()}</tbody>
+   </table>
+  </div>
+  <div class="tm-footer">
+   <div class="tm-legend" aria-label="各颜色分组的场景与动作关联总数">${legend}${empty}</div>
+   <div class="tm-controls">
+   <button type="button" class="tm-motion" aria-controls="tm-plot" hidden>
+     <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path class="tm-pause-icon" d="M4 2h2.5v12H4zm5.5 0H12v12H9.5z"/><path class="tm-play-icon" d="M4 2l10 6-10 6z"/></svg>
+     <span>暂停动效</span>
+   </button>
+   <div class="tm-switch" role="group" aria-label="选择展示方式">
+    <button type="button" aria-pressed="true" aria-label="矩形树图" title="矩形树图" aria-controls="tm-plot" data-action-view="plot">
+     <svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true"><rect x="1" y="1" width="7" height="16" rx="1.6"/><rect x="10" y="1" width="7" height="9" rx="1.6"/><rect x="10" y="12" width="7" height="5" rx="1.6"/></svg>
+    </button>
+    <button type="button" aria-pressed="false" aria-label="动作明细表" title="动作明细表" aria-controls="tm-data" data-action-view="data">
+     <svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true">${Array.from({length:9},(_,i)=>`<rect x="${1+i%3*6}" y="${1+Math.floor(i/3)*6}" width="4" height="4" rx="1.2"/>`).join('')}</svg>
+    </button>
+   </div>
+   </div>
+  </div>
+  <div id="action-distribution-detail" class="distribution-detail" hidden></div>
+ </section>`;
+}
+
+// The long, horizontal view follows the same six visual groups as the legend.
+// Preserve the exact weights wherever every two-line label fits. Only reclaim
+// space from adjacent siblings when a small label would otherwise be lost.
+// Reflow narrow screens into rows without scaling text or manufacturing a zero tile.
+function layoutActionMap(map){
+ const {width:w,height:h}=map.getBoundingClientRect();
+ if(!w||!h)return;
+ const minSize=29;
+ const leaf=name=>({...actionStats.actions.find(a=>a.name===name),x:minSize,y:minSize});
+ const cut=(axis,...children)=>{
+  const items=children.map(c=>typeof c==='string'?leaf(c):c).filter(c=>c.total>0);
+  const minimum=dir=>items.reduce((v,child)=>axis===dir?v+child[dir]:Math.max(v,child[dir]),0);
+  return {axis,items,total:items.reduce((sum,a)=>sum+a.total,0),x:minimum('x'),y:minimum('y')};
  };
- panel.querySelectorAll('[data-spoke],[data-rank]').forEach(el=>{
-   const n=+(el.dataset.spoke??el.dataset.rank),name=stats.actions[n].name;
-   el.onpointerenter=()=>highlight(n,true);
-   el.onpointerleave=()=>highlight(n,false);
-   el.onfocusin=()=>highlight(n,true);
-   el.onfocusout=()=>highlight(n,false);
-   el.onclick=()=>{
-     activeAction=activeAction===name?null:name;
-     refresh(`[data-action-name="${name}"]`);
-     if(activeAction)$('#action-distribution-detail').scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth',block:'nearest'});
-   };
- });
- const close=panel.querySelector('[data-close-action]');if(close)close.onclick=()=>{const name=activeAction;activeAction=null;refresh(`[data-action-name="${name}"]`)};
- panel.querySelectorAll('[data-distribution-task]').forEach(b=>b.onclick=()=>{
-  const row=DATA.rows.find(r=>r.id===b.dataset.distributionTask&&String(r.sourceRow)===b.dataset.sourceRow);if(!row)return;
-  current=row.group;subtype=-1;expanded=false;selected=row;renderFamily();
-  const heading=$('#case-study h4');heading.tabIndex=-1;heading.focus({preventScroll:true});heading.scrollIntoView({behavior:'smooth',block:'start'});
+ const row=(...list)=>cut('x',...list), col=(...list)=>cut('y',...list);
+ const grip=col('抓取','保持'),move=col('移动','放置'),pose=col('对齐','旋转');
+ const small=row('推动','接近','撤离','拔出');
+ const center=col(row(col('按压','拉动','释放'),'插入'),small);
+ const tree=w/h>=1.15&&w>590 ? row(grip,center,move,pose)
+  : col(row('抓取','保持'),row(col('按压',small),'拉动','释放','插入'),row('移动','放置'),row('对齐','旋转'));
+ // Use bounded proportional allocation at each split. A minimum never
+ // changes the counts in the labels, tooltip, legend or detailed table.
+ let adjusted=false;
+ function sizes({axis,items,total},space){
+  const fixed=new Map();
+  let remaining=space;
+  for(const child of items.slice().sort((a,b)=>b[axis]/b.total-a[axis]/a.total)){
+   if(remaining*child.total/total>=child[axis])break;
+   fixed.set(child,child[axis]);
+   remaining-=child[axis];total-=child.total;
+   adjusted=true;
+  }
+  return items.map(child=>fixed.get(child)??remaining*child.total/total);
+ }
+ const place=(item,x,y,width,height)=>{
+  if(item.items){
+   let start=0;
+   const across=item.axis==='x';
+   const dimensions=sizes(item,across?width:height);
+   item.items.forEach((child,k)=>{
+    const length=dimensions[k];
+    if(across)place(child,x+start,y,length,height);
+    else place(child,x,y+start,width,length);
+    start+=length;
+   });
+   return;
+  }
+  const tile=map.querySelector(`[data-leaf="${item.order}"]`);
+  Object.assign(tile.style,{left:x+'px',top:y+'px',width:width+'px',height:height+'px'});
+  const form=width>=132&&height>=84?'full':width>=70&&height>=73?'narrow':
+             width>=40&&height>=51?'compact':
+             width>=52&&height>=24?'inline':'tiny';
+  tile.dataset.form=form;
+ };
+ if(tree.total)place(tree,0,0,w,h);
+ map.dataset.adjusted=String(adjusted);
+}
+
+function actionDetailMarkup(a){
+ const tasks=a.matches.map(({row})=>`<button type="button" data-distribution-task="${esc(row.id)}" data-source-row="${row.sourceRow}"><span>${esc(row.name)}<small>${esc(row.id)} · ${esc(DATA.groups[row.group].name)}</small></span><span aria-hidden="true">↗</span></button>`).join('');
+ return `<div class="distribution-detail-heading"><div><strong>${esc(a.name)}</strong><span>${esc(a.meaning)}</span></div><button type="button" data-close-action aria-label="收起动作对应工序">收起 ×</button></div>
+   <p>${a.total} 个场景 · 覆盖率 ${actionPercent(a.total)}</p>
+   <div class="distribution-task-list">${tasks||'<p>当前清单中暂无含此动作标签的场景。</p>'}</div>`;
+}
+
+function bindActionDistribution(){
+ const panel=$('.tm-panel'),map=$('.tm-map'),plot=$('#tm-plot'),table=$('#tm-data');
+ const tip=$('.tm-tip'),detail=$('#action-distribution-detail');
+ const stats=actionStats;
+ const refreshMap=()=>{tip.hidden=true;layoutActionMap(map)};
+ refreshMap();
+ new ResizeObserver(refreshMap).observe(map);
+ const syncSelection=()=>{
+  panel.querySelectorAll('[data-pick-action]').forEach(button=>{
+    const selected=actionById(button.dataset.pickAction).name===activeAction;
+    button.setAttribute('aria-expanded',String(selected));
+    button.closest('tr')?.classList.toggle('is-selected',selected);
+  });
+ };
+ const motion=()=>matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth';
+ const focusTarget=a=>{
+  const area=table.hidden?(a.total?map:panel.querySelector('.tm-footer')):table;
+  return area.querySelector(`[data-pick-action="${a.order}"]`);
+ };
+ function chooseAction(a){
+  tip.hidden=true;
+  activeAction=activeAction===a.name?null:a.name;
+  syncSelection();
+  detail.hidden=!activeAction;
+  detail.innerHTML=activeAction?actionDetailMarkup(a):'';
+  if(activeAction){
+   detail.querySelector('[data-close-action]').focus({preventScroll:true});
+   detail.scrollIntoView({behavior:motion(),block:'nearest'});
+  }else focusTarget(a)?.focus();
+ }
+ panel.querySelector('[data-action-sort]').onchange=e=>{
+  actionSort=e.target.value;
+  panel.querySelector('.aw-table tbody').innerHTML=actionTableRows();
+  syncSelection();
+ };
+ panel.onclick=e=>{
+  const view=e.target.closest('[data-action-view]');
+  if(view){
+   if(view.getAttribute('aria-pressed')==='true')return;
+   panel.querySelectorAll('[data-action-view]').forEach(b=>b.setAttribute('aria-pressed',String(b===view)));
+   plot.hidden=view.dataset.actionView!=='plot';
+   table.hidden=!plot.hidden;
+   if(!plot.hidden)refreshMap();
+   const main=plot.hidden?table:plot;
+   if(main.getBoundingClientRect().top<0)main.scrollIntoView({behavior:motion(),block:'start'});
+   return;
+  }
+  const item=e.target.closest('[data-pick-action],[data-rank]');
+  if(item){ chooseAction(actionById(item.dataset.pickAction??item.dataset.rank)); return; }
+  if(e.target.closest('[data-close-action]')){
+   chooseAction(stats.actions.find(a=>a.name===activeAction));return;
+  }
+  const task=e.target.closest('[data-distribution-task]');
+  if(task){
+   const row=DATA.rows.find(r=>r.id===task.dataset.distributionTask&&String(r.sourceRow)===task.dataset.sourceRow);
+   if(!row)return;
+   openFieldTask(row.id);
+  }
+ };
+ panel.onkeydown=e=>{
+  if(e.key==='Escape'){
+   if(!tip.hidden){tip.hidden=true;return}
+   if(activeAction)chooseAction(stats.actions.find(a=>a.name===activeAction));
+  }
+ };
+ function explain(tile){
+  const a=actionById(tile.dataset.leaf);
+  tip.innerHTML=`<strong>${esc(a.name)} · ${a.total} 个场景 · ${actionPercent(a.total)}</strong><span>${esc(a.meaning)}</span>`;
+  tip.hidden=false;
+  tile.setAttribute('aria-describedby','tm-tip');
+  const {offsetLeft:x,offsetTop:y,offsetWidth:w,offsetHeight:h}=tile;
+  const maxLeft=plot.clientWidth-tip.offsetWidth;
+  const maxTop=plot.clientHeight-tip.offsetHeight;
+  let left=x+w/2-tip.offsetWidth/2,top=y>tip.offsetHeight?y-tip.offsetHeight:h+y;
+  if(x+w<maxLeft||x>tip.offsetWidth){
+   left=x+w<maxLeft?x+w:x-tip.offsetWidth;
+   top=y+h/2-tip.offsetHeight/2;
+  }
+  tip.style.left=Math.max(0,Math.min(maxLeft,left))+'px';
+  tip.style.top=Math.max(0,Math.min(maxTop,top))+'px';
+ }
+ map.querySelectorAll('.tm-tile').forEach(tile=>{
+  tile.onpointerenter=e=>{if(e.pointerType==='mouse')explain(tile)};
+  tile.onfocus=()=>{if(tile.matches(':focus-visible'))explain(tile)};
+  tile.onblur=tile.onpointerleave=()=>{tip.hidden=true;tile.removeAttribute('aria-describedby')};
  });
 }
 function renderCase(){const r=selected,ed=EDITORIAL[current];if(!r){$('#case-study').innerHTML='<div class="empty">这一分支暂未匹配到任务，请切换其他分支。</div>';return}const media=MEDIA[r.id];
@@ -227,7 +376,7 @@ function renderCase(){const r=selected,ed=EDITORIAL[current];if(!r){$('#case-stu
  const peers=byFamily[r.group].filter(x=>x.id!==r.id && x.description && !x.note && MEDIA[x.id]?.type==='video');
  const contrast=peers.filter(x=>x.object!==r.object);
  const compare=contrast.find(x=>x.branch===r.branch && ed.spotlights.includes(x.id))||contrast.find(x=>x.branch===r.branch)||ed.spotlights.map(id=>peers.find(x=>x.id===id && x.branch===r.branch)).find(Boolean)||peers.find(x=>x.branch===r.branch)||contrast.find(x=>ed.spotlights.includes(x.id));
- const process=r.id===ed.featured?`<div class="process-label">操作过程 / TASK SEQUENCE</div><ol>${ed.steps.map((s,i)=>`<li><span>${i+1}</span><div><strong>${s[0]}</strong><p>${s[1]}</p></div></li>`).join('')}</ol><div class="process-foot">依据任务文字描述整理，非视频逐帧标注。</div>` : compare?`<div class="process-label">${compare.branch===r.branch?'同分支对照':'同族对照'} / ${esc(DATA.objects[compare.object])}</div><strong>${esc(compare.name)}</strong><p class="case-compare">${esc(compare.description)}</p>`:
+ const process=r.id===ed.featured?`<div class="process-label">操作过程 / TASK SEQUENCE</div><ol>${ed.steps.map((s,i)=>`<li><span>${i+1}</span><div><strong>${s[0]}</strong><p>${s[1]}</p></div></li>`).join('')}</ol>` : compare?`<div class="process-label">${compare.branch===r.branch?'同分支对照':'同族对照'} / ${esc(DATA.objects[compare.object])}</div><strong>${esc(compare.name)}</strong><p class="case-compare">${esc(compare.description)}</p>`:
  `<div class="process-label">操作分支 / ${esc(branch)}</div><p class="case-compare">${esc(ed.desc)}</p>`;
  $('#case-study').innerHTML=`<article class="study ${media?.portrait?'portrait':''}"><div class="study-label"><span>任务观察 / ${esc(r.id)}</span><span>${esc(DATA.groups[r.group].name)}　/　${esc(branch)}</span></div><h4>${esc(r.name)}</h4>${media?.warning?`<p class="study-note check-media">${esc(media.warning)}</p>`:''}${mediaHTML}<div class="study-grid"><div>${!r.description?'':'<p>'+esc(r.description)+'</p>'}<dl class="meta"><dt>操作分支</dt><dd>${esc(branch)}</dd><dt>操作对象</dt><dd>${DATA.objects[r.object]}</dd></dl>${r.note&&!media?.warning?`<p class="study-note">${esc(r.note)}</p>`:''}</div><div class="process">${process}</div></div>${atomicMarkup(r)}</article>`;
  const video=$('#case-study video');if(video)video.addEventListener('error',()=>{const p=document.createElement('p');p.className='study-note';p.textContent='当前视频无法播放，请检查本地素材路径或视频格式。';video.after(p)},{once:true});
