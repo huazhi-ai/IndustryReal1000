@@ -4,67 +4,119 @@
   const hero = $('hero-carousel'), video = $('hero-pipeline');
   const slides = [...hero.querySelectorAll('.hero-slide')];
   const tabs = [...hero.querySelectorAll('[data-slide]')];
-  let current = 0, rotating = !reduced.matches, visible = true, timer;
-  function schedule() {
-    clearTimeout(timer);
-    $('hero-toggle').textContent = rotating ? '暂停轮播' : '继续轮播';
-    $('hero-toggle').setAttribute('aria-pressed', String(!rotating));
-    if (!rotating || !visible || document.hidden) { video.pause(); return; }
-    if (current === 0) timer = setTimeout(() => show(1), 9000);
-    else video.play().catch(() => { rotating = false; schedule(); });
-  }
-  function show(index, manual = false) {
+  let current = 0;
+  // Only these explicit user controls can change the cover.
+  function show(index) {
+    const next = (index + slides.length) % slides.length;
+    if (next === current) return;
     video.pause();
-    current = (index + slides.length) % slides.length;
-    if (manual) rotating = false;
+    current = next;
     slides.forEach((slide,i) => { slide.hidden = i !== current; });
     tabs.forEach((tab,i) => tab.setAttribute('aria-pressed', String(i === current)));
-    if (current === 1) video.currentTime = 0;
-    schedule();
-    if (manual && current === 1) video.play().catch(() => {});
+    if (current === 1) video.play().catch(() => { /* Native controls remain available. */ });
   }
-  tabs.forEach(tab => tab.addEventListener('click',() => show(Number(tab.dataset.slide),true)));
-  $('hero-prev').addEventListener('click',() => show(current-1,true));
-  $('hero-next').addEventListener('click',() => show(current+1,true));
-  $('hero-toggle').addEventListener('click',() => { rotating = !rotating; schedule(); });
-  video.addEventListener('ended',() => { if (rotating) show(0); });
-  video.addEventListener('error',() => { rotating=false; show(0); });
-  new IntersectionObserver(entries => { visible=entries[0].isIntersecting; schedule(); },{threshold:.1}).observe(hero);
-  document.addEventListener('visibilitychange',schedule);
-  reduced.addEventListener('change',() => { if(reduced.matches) { rotating=false; schedule(); } });
-  schedule();
+  tabs.forEach(tab => tab.addEventListener('click', () => show(Number(tab.dataset.slide))));
+  $('hero-prev').addEventListener('click', () => show(current - 1));
+  $('hero-next').addEventListener('click', () => show(current + 1));
+  new IntersectionObserver(([entry]) => {
+    if (!entry.isIntersecting) video.pause();
+  }).observe(hero);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) video.pause(); });
 
-  let samplesPlaying = !reduced.matches, samplesVisible = false;
-  const sampleImages = [...document.querySelectorAll('.sample-media img')];
   const dialog=$('sample-dialog'), dialogImage=$('sample-dialog-image');
-  function updateSamples(){
-    $('sample-toggle').textContent=samplesPlaying?'暂停动图':'播放动图';
-    $('sample-toggle').setAttribute('aria-pressed',String(!samplesPlaying));
-    sampleImages.forEach(img=>{
-      const src=samplesPlaying && samplesVisible && !document.hidden && !dialog.open?img.dataset.animated:img.dataset.still;
-      if(img.getAttribute('src')!==src) img.src=src;
-    });
-    if(dialog.open){
-      const src=samplesPlaying && !document.hidden?dialogImage.dataset.animated:dialogImage.dataset.still;
-      if(dialogImage.getAttribute('src')!==src) dialogImage.src=src;
-      $('dialog-toggle').textContent=samplesPlaying?'暂停动图':'播放动图';
+  const taskLink=$('dialog-task');
+  const groups=[
+    {root:$('filmstrip'),toggle:$('film-toggle'),selector:'button[data-task]',active:!reduced.matches},
+    {root:$('dynamic-samples'),toggle:$('sample-toggle'),selector:'.sample-media',active:!reduced.matches}
+  ];
+  const visible=new Set();
+  let focused=null;
+  function source(img,value){
+    if (img.getAttribute('src')!==value)img.src=value;
+  }
+  function sync(){
+    const showPage=!document.hidden&&!dialog.open;
+    for(const g of groups){
+      g.toggle.textContent=g.active?'暂停动图':'播放动图';
+      g.toggle.setAttribute('aria-pressed',String(!g.active));
+      for(const img of g.images){
+        source(img,showPage&&visible.has(img)&&g.active?img.dataset.animated:img.dataset.still);
+      }
+    }
+    if(dialog.open&&focused){
+      source(dialogImage,!document.hidden&&focused.active?focused.img.dataset.animated:focused.img.dataset.still);
+      $('dialog-toggle').textContent=focused.active?'暂停动图':'播放动图';
+      $('dialog-toggle').setAttribute('aria-pressed',String(!focused.active));
     }
   }
-  $('sample-toggle').addEventListener('click',()=>{samplesPlaying=!samplesPlaying;updateSamples();});
-  $('dialog-toggle').addEventListener('click',()=>{samplesPlaying=!samplesPlaying;updateSamples();});
-  document.querySelectorAll('.sample-media').forEach(button=>button.addEventListener('click',()=>{
-    const img=button.querySelector('img');
-    $('sample-dialog-title').textContent=img.alt;
-    dialogImage.alt=img.alt;
-    dialogImage.dataset.animated=img.dataset.animated;
-    dialogImage.dataset.still=img.dataset.still;
-    dialog.showModal();updateSamples();
-  }));
+  const observer=new IntersectionObserver(entries=>{
+    for(const item of entries){
+      if(item.isIntersecting)visible.add(item.target);
+      else visible.delete(item.target);
+    }
+    sync();
+  },{rootMargin:'50px 0px'});
+  for(const g of groups){
+    const buttons=[...g.root.querySelectorAll(g.selector)];
+    g.images=buttons.map(b=>b.querySelector('img'));
+    g.toggle.addEventListener('click',()=>{g.active=!g.active;sync()});
+    buttons.forEach((button,index)=>{
+      const img=g.images[index];
+      observer.observe(img);
+      button.addEventListener('click',()=>{
+        const task=button.dataset.task;
+        focused={img,active:g.active};
+        $('sample-dialog-title').textContent=img.alt;
+        dialogImage.alt=img.alt;
+        $('dialog-note').textContent=task?'现场采集选例 · 5 秒循环动图':'左右双目画面 · 8 秒循环动图';
+        dialog.classList.toggle('field-detail',!!task);
+        taskLink.hidden=!task;
+        if(task)taskLink.dataset.task=task;
+        else delete taskLink.dataset.task;
+        dialog.showModal();
+        sync();
+      });
+    });
+  }
+  $('dialog-toggle').addEventListener('click',()=>{if(focused){focused.active=!focused.active;sync()}});
   $('dialog-close').addEventListener('click',()=>dialog.close());
-  dialog.addEventListener('click',event=>{if(event.target===dialog)dialog.close();});
-  dialog.addEventListener('close',()=>{dialogImage.removeAttribute('src');updateSamples();});
-  new IntersectionObserver(entries=>{samplesVisible=entries[0].isIntersecting;updateSamples();},{rootMargin:'100px'}).observe($('dynamic-samples'));
-  document.addEventListener('visibilitychange',updateSamples);
-  reduced.addEventListener('change',()=>{if(reduced.matches){samplesPlaying=false;updateSamples();}});
-  updateSamples();
+  taskLink.addEventListener('click',()=>{
+    const id=taskLink.dataset.task;
+    if(!id)return;
+    dialog.close();
+    openFieldTask(id);
+  });
+  dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close()});
+  dialog.addEventListener('close',()=>{dialogImage.removeAttribute('src');focused=null;sync()});
+  document.addEventListener('visibilitychange',sync);
+  reduced.addEventListener('change',()=>{
+    for(const g of groups)g.active=!reduced.matches;
+    if(focused)focused.active=!reduced.matches;
+    sync();
+  });
+  sync();
+})();
+// The matrix is always visible. The dialog only magnifies the selected cell.
+(() => {
+  const section = document.getElementById('dimensions');
+  const headers = section.querySelectorAll('.dim-heads th');
+  const viewer = document.getElementById('dim-dialog');
+  const picture = viewer.querySelector('img');
+  section.addEventListener('click', event => {
+    const tile = event.target.closest('.dim-tile');
+    if (!tile) return;
+    const header = headers[tile.closest('td').cellIndex];
+    const thumb = tile.querySelector('img');
+    viewer.querySelector('#dim-name').textContent = header.lastElementChild.textContent;
+    viewer.querySelector('#dim-en').textContent = header.firstElementChild.textContent;
+    viewer.querySelector('#dim-detail').textContent = header.dataset.note;
+    picture.alt = thumb.alt;
+    picture.src = thumb.src;
+    viewer.showModal();
+  });
+  viewer.querySelector('#dim-close').addEventListener('click', () => viewer.close());
+  viewer.addEventListener('click', e => {
+    if (e.target === viewer || e.target === picture) viewer.close();
+  });
+  viewer.addEventListener('close', () => picture.removeAttribute('src'));
 })();

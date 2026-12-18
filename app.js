@@ -1,11 +1,68 @@
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let current=2,subtype=-1,expanded=false,selected=null,matrixCell=null;
+const initialFamily=DATA.groups.findIndex(g=>g.name==='精密与总成装配');
+let current=initialFamily<0?0:initialFamily,subtype=-1,expanded=false,selected=null;
 const num=i=>String(i+1).padStart(2,'0');
-function rowMarkup(r){return `<button class="task-row ${selected?.id===r.id?'active':''}" data-task="${esc(r.id)}"><span>${esc(r.name)}${MEDIA[r.id]?' · ◉':''}</span><small>${MEDIA[r.id]?(MEDIA[r.id].type==='video'?'实拍视频':'现场图片'):'操作记录'}</small><em>${esc(DATA.objects[r.object])}</em></button>`}
-function getRows(){return DATA.rows.filter(r=>r.group===current&&(subtype<0||new RegExp(EDITORIAL[current].match[subtype]).test(r.name)))}
-function chooseFamily(i,branch=-1,scroll=false){current=i;subtype=branch;expanded=false;const rs=getRows(),ed=EDITORIAL[i];selected=rs.find(r=>r.id===ed.featured)||rs.find(r=>MEDIA[r.id])||rs[0]||null;renderFamily();if(scroll)$('#observatory').scrollIntoView({behavior:'smooth',block:'start'})}
-
+function mediaRank(r) {
+  const type=MEDIA[r.id]?.type;
+  return type==='video'?0:type==='image'?1:2;
+}
+function rowMarkup(r) {
+  const m=MEDIA[r.id],isVideo=m?.type==='video';
+  const type=isVideo?'实拍视频':m?.label||'操作记录';
+  return `<button class="task-row ${selected?.id===r.id?'active':''}" data-task="${esc(r.id)}" aria-pressed="${selected?.id===r.id}">
+    <span>${esc(r.name)}<small class="row-id">${esc(r.id)}</small></span><small class="${isVideo?'has-video':''}">${type}</small><em>${esc(DATA.objects[r.object])}</em></button>`;
+}
+const classified=DATA.rows.filter(r=>r.group>=0 && r.object>=0);
+const byFamily=DATA.groups.map((_,g)=>classified.filter(r=>r.group===g));
+function getRows(){
+  const order=EDITORIAL[current].spotlights;
+  const rank=r=>order.includes(r.id)?order.indexOf(r.id):order.length;
+  return byFamily[current].filter(r=>subtype<0||r.branch===subtype)
+    .sort((a,b)=>mediaRank(a)-mediaRank(b)||rank(a)-rank(b)||b.sourceRow-a.sourceRow);
+}
+function chooseFamily(i,branch=-1,scroll=false) {
+  current=i;subtype=branch;expanded=false;
+  const rs=getRows(),ed=EDITORIAL[i];
+  selected=rs.find(r=>r.id===ed.featured && MEDIA[r.id]?.type==='video') || rs[0] || null;
+  renderFamily();
+  if(scroll)$('#observatory').scrollIntoView({block:'start'});
+}
+function renderFamily(){
+  const g=DATA.groups[current],ed=EDITORIAL[current],rs=getRows();
+  $('#family-nav').innerHTML=DATA.groups.map((group,i)=>`<button data-family="${i}" class="${i===current?'active':''}" aria-pressed="${i===current}"><small>${num(i)}</small>${esc(group.name)}<span>${byFamily[i].length}</span></button>`).join('');
+  $$('[data-family]').forEach(b=>b.onclick=()=>chooseFamily(+b.dataset.family));
+  $('#family-en').textContent=g.en;
+  $('#family-title').textContent=g.name;
+  $('#family-count').textContent=rs.length;
+  $('#family-desc').textContent=ed.desc;
+  $('#chapter').textContent=num(current)+' / '+String(DATA.groups.length).padStart(2,'0');
+  $('#subtypes').innerHTML=['全部任务',...ed.branches.map(x=>x[0])].map((s,i)=>{
+    const n=byFamily[current].filter(r=>!i||r.branch===i-1).length;
+    return `<button data-subtype="${i-1}" class="${subtype===i-1?'active':''}" aria-pressed="${subtype===i-1}">${esc(s)} <small>${n}</small></button>`;
+  }).join('');
+  $$('[data-subtype]').forEach(b=>b.onclick=()=>chooseFamily(current,+b.dataset.subtype));
+  $('#search').value='';
+  $('#reset').hidden=true;
+  $('#task-list-title').textContent='相关任务';
+  renderCase();renderTaskList(rs);
+  const nav=$('#family-nav'),active=nav.querySelector('.active');
+  if(active&&nav.scrollWidth>nav.clientWidth)nav.scrollLeft+=active.getBoundingClientRect().left-nav.getBoundingClientRect().left-(nav.clientWidth-active.clientWidth)/2;
+}
+function renderSearch(){
+  const q=$('#search').value.trim().toLowerCase();
+  const matches=r=>{
+    const title=films.find(f=>f[0]===r.id)?.[1]||'';
+    const fields=[r.id,r.name,title,r.description,DATA.groups[r.group].name,DATA.objects[r.object],EDITORIAL[r.group].branches[r.branch][0]];
+    return fields.join(' ').toLowerCase().includes(q);
+  };
+  const results=q?classified.filter(matches).sort((a,b)=>mediaRank(a)-mediaRank(b)||b.sourceRow-a.sourceRow):getRows();
+  $('#reset').hidden=!q;
+  $('#task-list-title').textContent=q?'全部任务族 · '+results.length+' 项匹配':'相关任务';
+  renderTaskList(results,!!q);
+}
+$('#search').oninput=()=>{expanded=false;renderSearch()};
+$('#reset').onclick=()=>{$('#search').value='';expanded=false;renderSearch();$('#search').focus()};
 const ATOMIC_ACTIONS = [
  ['接近','手或工具靠近目标，尚未建立操作接触'],
  ['抓取','建立对物体的持握'],
@@ -24,18 +81,18 @@ const ATOMIC_ACTIONS = [
 ];
 // Candidate actions describe task semantics; they are not timestamped video labels.
 const ACTION_RULES = [
- ['接近',/靠近|接近|伸向/], ['抓取',/抓|握|拿|持取|手持|取出|取件|拿取|拾|穿绕/],
- ['保持',/固定|稳定|扶|夹持|夹紧|台钳|握持/], ['移动',/移动|搬|转运|送至|送入|取出|取件|拿取|放入|放置|装配|组装|走位|布线|穿绕/],
- ['对齐',/对齐|对位|对准|定位|装配|组装|插接|排线|走位|缝纫|拼接/],
+ ['接近',/靠近|接近|伸向/], ['抓取',/抓|握|拿|持取|手持|取出|取件|拿取|取下|取料|取一|取线|拿起|拾|穿绕/],
+ ['保持',/固定|稳定|扶|夹持|夹紧|台钳|握持/], ['移动',/移动|搬|转运|送至|送入|取出|取件|取下|拿取|放入|放置|装配|组装|走位|布线|穿绕/],
+ ['对齐',/对齐|对位|对准|定位|装配|组装|插接|排线|理顺|走位|缝纫|拼接/],
  ['旋转',/旋|转动|拧|锁付|锁附|锁紧|螺丝|螺栓|螺母|翻转/],
  ['推动',/推动|推入|推车|推送/], ['拉动',/拉|张紧|张力|穿绕|牵引|绞合/],
- ['按压',/按压|按下|按钮|压入|压紧|压合|压铆|冲压/], ['插入',/插|穿过|穿入|穿线|穿绕|嵌入|装入/],
+ ['按压',/按压|按下|按钮|压入|压紧|压合|压铆|冲压|压接|铆压|下压/], ['插入',/插|穿过|穿入|穿线|穿绕|穿管|套入|嵌入|装入/],
  ['拔出',/拔|抽出|脱模|取模/], ['放置',/放|装袋|装盒|装箱|包装|摆放|堆叠/],
  ['释放',/松开|释放|放下|放置|放回/], ['撤离',/撤离|移开|退出|离开/]
 ];
 function getAtomicActions(r){
  const ed=EDITORIAL[r.group];
- const text=r.name+' '+r.description+(r.id===ed.featured?' '+ed.steps.flat().join(' '):'');
+ const text=r.name.replace(/^.*?车间[0-9]*-/,'')+' '+r.description+(r.id===ed.featured?' '+ed.steps.flat().join(' '):'');
  const names=new Set(ACTION_RULES.filter(([,rule])=>rule.test(text)).map(([name])=>name));
  const inferred=names.size===0;
  const familyReference=[['抓取','移动','对齐','放置'],['抓取','保持','对齐','旋转'],['抓取','保持','移动'],['保持','对齐','移动'],['抓取','保持','移动'],['抓取','移动','放置'],['抓取','移动','放置'],['抓取','移动','放置']];
@@ -61,40 +118,99 @@ function summarizeActions(rows){
   assignments:actions.reduce((sum,a)=>sum+a.total,0),referenceScenes:records.filter(r=>r.inferred).length};
 }
 let actionSort='frequency',activeAction=null;
+// The wheel follows the action dictionary clockwise. Sorting the companion
+// table never moves the labels or changes the denominator.
+const actionStats=summarizeActions(DATA.rows);
+function atomicWheel(stats,chosen){
+ const point=(deg,r)=>{
+   const a=deg*Math.PI/180;
+   return [Math.sin(a)*r,-Math.cos(a)*r].map(n=>+n.toFixed(3)).join(' ');
+ };
+ const band=(a,b,r,s)=>`M${point(a,r)} L${point(a,s)} A${s} ${s} 0 0 1 ${point(b,s)} L${point(b,r)} A${r} ${r} 0 0 0 ${point(a,r)} Z`;
+ const turn=360/stats.actions.length;
+ const base=165,unit=164/Math.max(1,...stats.actions.map(a=>a.total));
+ // Allow room for the outer labels if a later snapshot has a different leading action.
+ const bounds=[-318,-325,386,296];
+ const slices=stats.actions.map(a=>{
+   const mid=a.order*turn,lo=mid-turn/2+.56,hi=mid+turn/2-.56;
+   const joint=base+unit*a.direct,tip=base+unit*a.total;
+   const [x,y]=point(mid,tip+24).split(' ').map(Number);
+   bounds[0]=Math.min(bounds[0],x-29);
+   bounds[1]=Math.min(bounds[1],y-22);
+   bounds[2]=Math.max(bounds[2],x+29);
+   bounds[3]=Math.max(bounds[3],y+22);
+   const path=(k,r,s)=>s>r?`<path class="aw-${k}" d="${band(lo+.55,hi-.55,r,s)}"/>`:'';
+   return `<g class="aw-slice${a.name===chosen?.name?' is-selected':''}" data-spoke="${a.order}">
+     <path class="aw-track" d="${band(lo,hi,89,156)}"/>
+     ${path('source',base,joint)}${path('family',joint,tip)}
+     <text class="aw-name" transform="translate(${point(mid,123)})" dy=".35em">${esc(a.name)}</text>
+     <text class="aw-total" transform="translate(${point(mid,tip+24)})" dy=".35em">${a.total}</text>
+     <path class="aw-hit" d="${band(lo,hi,88,tip+40)}"/>
+   </g>`;
+ }).join('');
+ return `<div class="aw-plot">
+  <svg class="aw-wheel" viewBox="${bounds[0]} ${bounds[1]} ${bounds[2]-bounds[0]} ${bounds[3]-bounds[1]}" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="aw-title aw-description">
+    <title id="aw-title">原子动作覆盖的场景数</title>
+    <desc id="aw-description">按动作词表顺时针排列，每根柱按场景数线性绘制。蓝色为文字推导，赭色为任务族参考。各动作明细见附表。</desc>
+    <g text-anchor="middle">
+      ${slices}
+      <text class="aw-center" y="6">${stats.assignments}</text>
+      <text class="aw-center-note" y="37">场景 × 动作关联</text>
+    </g>
+  </svg>
+  <div class="aw-legend"><span><i class="aw-blue"></i>文字推导</span><span><i class="aw-ochre"></i>任务族参考</span></div>
+ </div>`;
+}
 function actionDistributionMarkup(){
- const rows=DATA.rows;
- const stats=summarizeActions(rows),denominator=stats.records.length;
- const actions=[...stats.actions].sort(actionSort==='frequency'?(a,b)=>b.total-a.total||a.order-b.order:(a,b)=>a.order-b.order);
- const max=Math.max(1,...actions.map(a=>a.total));
- const step=max<=10?2:max<=50?10:Math.ceil(max/40)*10;
- const axisMax=Math.ceil(max/step)*step;
- const ticks=Array.from({length:axisMax/step+1},(_,i)=>i*step);
- const scopeLabel='全部已归类场景';
+ const stats=actionStats,denominator=stats.records.length;
+ const actions=stats.actions.slice().sort(actionSort==='frequency'?(a,b)=>b.total-a.total||a.order-b.order:(a,b)=>a.order-b.order);
  const percent=n=>denominator?(n/denominator*100).toFixed(1):'0.0';
  const chosen=stats.actions.find(a=>a.name===activeAction);
- return `<section class="action-distribution" aria-label="原子动作场景分布">
-  <div class="distribution-controls"><p>统计范围 · 全部已归类场景</p><label>排列方式<select data-action-sort aria-label="动作分布排列方式"><option value="frequency" ${actionSort==='frequency'?'selected':''}>场景数降序</option><option value="dictionary" ${actionSort==='dictionary'?'selected':''}>动作词表顺序</option></select></label></div>
-  <div class="distribution-metrics" aria-live="polite"><div><b>${stats.tagged}</b><span>带动作标签的场景</span></div><div><b>${stats.actions.filter(a=>a.total).length}<small> / 14</small></b><span>已覆盖动作</span></div><div><b>${stats.assignments}</b><span>场景 × 动作关联</span></div></div>
-  <div class="distribution-legend"><span><i class="legend-direct"></i>文字推导</span><span><i class="legend-reference"></i>任务族参考</span></div>
-  <figure class="action-chart"><figcaption>${esc(scopeLabel)} <span>场景数 / 场景覆盖率</span></figcaption>
-   <div class="action-axis" aria-hidden="true"><span></span><div>${ticks.map(n=>`<span style="left:${n/axisMax*100}%">${n}</span>`).join('')}</div><span></span></div>
-   <div class="action-bars">${actions.map(a=>`<button type="button" class="action-bar ${activeAction===a.name?'is-selected':''}" data-action-name="${a.name}" aria-expanded="${activeAction===a.name}" aria-controls="action-distribution-detail" aria-label="${a.name}：${a.total} 个场景，覆盖率 ${percent(a.total)}%，其中 ${a.direct} 个文字推导、${a.reference} 个任务族参考；查看对应工序"><span class="action-bar-label">${a.name}</span><span class="action-bar-plot" aria-hidden="true" style="--grid-step:${step/axisMax*100}%"><span class="action-bar-direct" style="width:${a.direct/axisMax*100}%"></span><span class="action-bar-reference" style="width:${a.reference/axisMax*100}%"></span></span><span class="action-bar-value"><b>${a.total}</b><small>${percent(a.total)}%</small></span></button>`).join('')}</div>
-  </figure>
-  <p class="distribution-note">每个场景的同一动作只计一次，可同时包含多个动作；覆盖率 = 含该动作的场景数 ÷ 当前范围内 ${denominator} 个场景，百分比之和可超过 100%。${stats.referenceScenes} 个场景使用任务族参考动作。标签沿用现有工序展示，属于候选参考，不代表人工视频标注或动作发生频次。零值仅表示当前标签未覆盖。</p>
-  <div id="action-distribution-detail" class="distribution-detail" ${chosen?'':'hidden'}>${chosen?`<div class="distribution-detail-heading"><div><strong>${chosen.name}</strong><span>${esc(chosen.meaning)}</span></div><button type="button" data-close-action aria-label="收起动作对应工序">收起 ×</button></div><p>${chosen.total} 个对应场景 · 文字推导 ${chosen.direct} / 任务族参考 ${chosen.reference}</p><div class="distribution-task-list">${chosen.matches.length?chosen.matches.map(({row,inferred})=>`<button type="button" data-distribution-task="${esc(row.id)}" data-source-row="${row.sourceRow}"><span>${esc(row.name)}<small>${esc(row.id)} · ${esc(DATA.groups[row.group].name)}</small></span><em>${inferred?'任务族参考':'文字推导'}</em><span aria-hidden="true">↗</span></button>`).join(''):'<p>当前范围内暂无含此动作标签的场景。</p>'}</div>`:''}</div>
- </section>`;
+ const rows=actions.map(a=>`<tr class="${a===chosen?'is-selected':''}" data-rank="${a.order}">
+   <th scope="row"><button type="button" class="action-bar" data-action-name="${esc(a.name)}" aria-expanded="${a===chosen}" aria-controls="action-distribution-detail" aria-label="查看${esc(a.name)}对应的 ${a.total} 个场景">${esc(a.name)}</button></th>
+   <td>${a.direct}</td><td>${a.reference}</td><td>${a.total}</td><td>${percent(a.total)}%</td>
+ </tr>`).join('');
+ return `<section class="action-distribution aw-panel" aria-label="原子动作场景分布">
+   <div class="aw-layout">
+    ${atomicWheel(stats,chosen)}
+    <div class="aw-side">
+     <div class="aw-tools">
+       <span>已覆盖动作 <b>${actions.filter(a=>a.total).length}</b> / ${actions.length}</span>
+       <label>表格排序<select data-action-sort aria-label="动作分布表排序"><option value="frequency" ${actionSort==='frequency'?'selected':''}>场景数降序</option><option value="dictionary" ${actionSort==='dictionary'?'selected':''}>动作词表顺序</option></select></label>
+     </div>
+     <table class="aw-table" aria-label="原子动作的标签来源、场景数与覆盖率" aria-describedby="aw-note">
+       <thead><tr><th scope="col">原子动作</th><th scope="col">文字推导</th><th scope="col">任务族参考</th><th scope="col">场景数</th><th scope="col">覆盖率</th></tr></thead>
+       <tbody>${rows}</tbody>
+     </table>
+    </div>
+   </div>
+   <div id="action-distribution-detail" class="distribution-detail" ${chosen?'':'hidden'}>${chosen?`<div class="distribution-detail-heading"><div><strong>${esc(chosen.name)}</strong><span>${esc(chosen.meaning)}</span></div><button type="button" data-close-action aria-label="收起动作对应工序">收起 ×</button></div><p>${chosen.total} 个对应场景 · 文字推导 ${chosen.direct} / 任务族参考 ${chosen.reference}</p><div class="distribution-task-list">${chosen.matches.length?chosen.matches.map(({row,inferred})=>`<button type="button" data-distribution-task="${esc(row.id)}" data-source-row="${row.sourceRow}"><span>${esc(row.name)}<small>${esc(row.id)} · ${esc(DATA.groups[row.group].name)}</small></span><em>${inferred?'任务族参考':'文字推导'}</em><span aria-hidden="true">↗</span></button>`).join(''):'<p>当前清单中暂无含此动作标签的场景。</p>'}</div>`:''}</div>
+  </section>`;
 }
 function bindActionDistribution(){
- const panel=$('.action-distribution');if(!panel)return;
+ const panel=$('.aw-panel');if(!panel)return;
+ const stats=actionStats;
+ $('#action-overview').textContent=`${stats.tagged} 个带动作标签的场景 · ${stats.assignments} 条关联`;
+ $('#aw-note').textContent=`柱长表示包含该候选动作的场景数，覆盖率以全部 ${stats.records.length} 个已归类场景为分母。同一场景可包含多个动作，每个动作只计一次。其中 ${stats.referenceScenes} 个场景采用任务族参考标签。`;
  function refresh(focusSelector){
   panel.outerHTML=actionDistributionMarkup();bindActionDistribution();
   if(focusSelector)$(focusSelector)?.focus({preventScroll:true});
  }
  panel.querySelector('[data-action-sort]').onchange=e=>{actionSort=e.target.value;refresh('[data-action-sort]')};
- panel.querySelectorAll('[data-action-name]').forEach(b=>b.onclick=()=>{
-  activeAction=activeAction===b.dataset.actionName?null:b.dataset.actionName;
-  refresh(`[data-action-name="${b.dataset.actionName}"]`);
-  if(activeAction)$('#action-distribution-detail').scrollIntoView({behavior:'smooth',block:'nearest'});
+ const highlight=(n,on)=>{
+   for(const el of panel.querySelectorAll(`[data-spoke="${n}"],[data-rank="${n}"]`))el.classList.toggle('is-highlighted',on);
+ };
+ panel.querySelectorAll('[data-spoke],[data-rank]').forEach(el=>{
+   const n=+(el.dataset.spoke??el.dataset.rank),name=stats.actions[n].name;
+   el.onpointerenter=()=>highlight(n,true);
+   el.onpointerleave=()=>highlight(n,false);
+   el.onfocusin=()=>highlight(n,true);
+   el.onfocusout=()=>highlight(n,false);
+   el.onclick=()=>{
+     activeAction=activeAction===name?null:name;
+     refresh(`[data-action-name="${name}"]`);
+     if(activeAction)$('#action-distribution-detail').scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth',block:'nearest'});
+   };
  });
  const close=panel.querySelector('[data-close-action]');if(close)close.onclick=()=>{const name=activeAction;activeAction=null;refresh(`[data-action-name="${name}"]`)};
  panel.querySelectorAll('[data-distribution-task]').forEach(b=>b.onclick=()=>{
@@ -103,19 +219,170 @@ function bindActionDistribution(){
   const heading=$('#case-study h4');heading.tabIndex=-1;heading.focus({preventScroll:true});heading.scrollIntoView({behavior:'smooth',block:'start'});
  });
 }
-
-function renderCase(){const r=selected,ed=EDITORIAL[current];if(!r){$('#case-study').innerHTML='<div class="empty">这一分支暂未匹配到任务，请切换其他分支。</div>';return}const media=MEDIA[r.id];let mediaHTML='';if(media?.src)mediaHTML=`<figure class="media-frame">${media.type==='video'?`<video controls playsinline muted preload="metadata" ${media.poster?`poster="${esc(media.poster)}"`:''} src="${esc(media.src)}"></video>`:`<img src="${esc(media.src)}" alt="${esc(r.name)}现场采集">`}<figcaption>${esc(media.caption||r.name)} · 原始画面比例</figcaption></figure>`;
- const process=r.id===ed.featured?`<div class="process-label">操作过程 / TASK SEQUENCE</div><ol>${ed.steps.map((s,i)=>`<li><span>${i+1}</span><div><strong>${s[0]}</strong><p>${s[1]}</p></div></li>`).join('')}</ol><div class="process-foot">依据任务文字描述整理，非视频逐帧标注。</div>`:`<div class="process-label">观察维度 / OBSERVATION</div><dl class="meta"><dt>操作任务族</dt><dd>${DATA.groups[r.group].name}</dd><dt>操作对象</dt><dd>${DATA.objects[r.object]}</dd></dl><div class="process-foot">${media?'实拍素材与清单任务对应展示。':'本页暂未接入该任务的实拍附件。具体动作边界与质量指标以采集结果为准。'}</div>`;
- $('#case-study').innerHTML=`<article class="study ${media?.portrait?'portrait':''}"><div class="study-label"><span>任务观察 / ${esc(r.id)}</span><span>清单记录 ${r.sourceRow}</span></div><h4>${esc(r.name)}</h4>${mediaHTML}<div class="study-grid"><div><p>${esc(r.description)}</p><dl class="meta"><dt>场景编号</dt><dd>${esc(r.id)}</dd><dt>操作对象</dt><dd>${DATA.objects[r.object]}</dd></dl>${r.note?`<p class="study-note">${esc(r.note)}</p>`:''}</div><div class="process">${process}</div></div>${atomicMarkup(r)}</article>`;
+function renderCase(){const r=selected,ed=EDITORIAL[current];if(!r){$('#case-study').innerHTML='<div class="empty">这一分支暂未匹配到任务，请切换其他分支。</div>';return}const media=MEDIA[r.id];
+ const previous=$('#case-study video');
+ if(previous)previous.pause();
+ let mediaHTML='';if(media?.src)mediaHTML=`<figure class="media-frame">${media.type==='video'?`<video controls playsinline muted preload="metadata" aria-label="${esc(r.name)}实拍视频" ${media.poster?`poster="${esc(media.poster)}"`:''} src="${esc(media.src)}"></video>`:`<img src="${esc(media.src)}" alt="${esc(r.name)} · ${esc(media.label)}">`}<figcaption><span>${media.shared?'与 '+esc(media.shared)+' 共用源视频':esc(media.caption||r.name)}</span><span>${media.type==='video'?(media.excerpt?'视频节选':'实拍视频')+' · '+Number(media.seconds.toFixed(1))+' 秒':esc(media.label)}</span></figcaption></figure>`;
+ const branch=ed.branches[r.branch][0];
+ const peers=byFamily[r.group].filter(x=>x.id!==r.id && x.description && !x.note && MEDIA[x.id]?.type==='video');
+ const contrast=peers.filter(x=>x.object!==r.object);
+ const compare=contrast.find(x=>x.branch===r.branch && ed.spotlights.includes(x.id))||contrast.find(x=>x.branch===r.branch)||ed.spotlights.map(id=>peers.find(x=>x.id===id && x.branch===r.branch)).find(Boolean)||peers.find(x=>x.branch===r.branch)||contrast.find(x=>ed.spotlights.includes(x.id));
+ const process=r.id===ed.featured?`<div class="process-label">操作过程 / TASK SEQUENCE</div><ol>${ed.steps.map((s,i)=>`<li><span>${i+1}</span><div><strong>${s[0]}</strong><p>${s[1]}</p></div></li>`).join('')}</ol><div class="process-foot">依据任务文字描述整理，非视频逐帧标注。</div>` : compare?`<div class="process-label">${compare.branch===r.branch?'同分支对照':'同族对照'} / ${esc(DATA.objects[compare.object])}</div><strong>${esc(compare.name)}</strong><p class="case-compare">${esc(compare.description)}</p>`:
+ `<div class="process-label">操作分支 / ${esc(branch)}</div><p class="case-compare">${esc(ed.desc)}</p>`;
+ $('#case-study').innerHTML=`<article class="study ${media?.portrait?'portrait':''}"><div class="study-label"><span>任务观察 / ${esc(r.id)}</span><span>${esc(DATA.groups[r.group].name)}　/　${esc(branch)}</span></div><h4>${esc(r.name)}</h4>${media?.warning?`<p class="study-note check-media">${esc(media.warning)}</p>`:''}${mediaHTML}<div class="study-grid"><div>${!r.description?'':'<p>'+esc(r.description)+'</p>'}<dl class="meta"><dt>操作分支</dt><dd>${esc(branch)}</dd><dt>操作对象</dt><dd>${DATA.objects[r.object]}</dd></dl>${r.note&&!media?.warning?`<p class="study-note">${esc(r.note)}</p>`:''}</div><div class="process">${process}</div></div>${atomicMarkup(r)}</article>`;
  const video=$('#case-study video');if(video)video.addEventListener('error',()=>{const p=document.createElement('p');p.className='study-note';p.textContent='当前视频无法播放，请检查本地素材路径或视频格式。';video.after(p)},{once:true});
 }
-function bindTaskButtons(container,scroll=false){container.querySelectorAll('[data-task]').forEach(b=>b.onclick=()=>{const r=DATA.rows.find(x=>x.id===b.dataset.task);if(!r)return;if(current!==r.group||scroll){current=r.group;subtype=-1;expanded=false}selected=r;renderFamily();if(scroll)$('#observatory').scrollIntoView({behavior:'smooth',block:'start'})})}
-function renderFamily(){const g=DATA.groups[current],ed=EDITORIAL[current],rs=getRows();$('#family-nav').innerHTML=DATA.groups.map((g,i)=>`<button data-family="${i}" class="${i===current?'active':''}" aria-pressed="${i===current}"><small>${num(i)}</small>${g.name}</button>`).join('');$$('[data-family]').forEach(b=>b.onclick=()=>chooseFamily(+b.dataset.family));$('#family-en').textContent=g.en;$('#family-title').textContent=g.name;$('#family-count').textContent=rs.length;$('#family-desc').textContent=ed.desc;$('#chapter').textContent=`${num(current)} / 08`;$('#subtypes').innerHTML=['全部任务',...ed.branches.map(x=>x[0])].map((s,i)=>`<button data-subtype="${i-1}" class="${subtype===i-1?'active':''}" aria-pressed="${subtype===i-1}">${s}</button>`).join('');$$('[data-subtype]').forEach(b=>b.onclick=()=>chooseFamily(current,+b.dataset.subtype));renderCase();$('#task-list').innerHTML=(expanded?rs:rs.slice(0,6)).map(rowMarkup).join('');bindTaskButtons($('#task-list'));$('#expand').hidden=rs.length<=6;$('#expand').textContent=expanded?'收起任务列表 −':`展开全部 ${rs.length} 条任务 +`;}
-function matrixRows(){const q=$('#search').value.trim().toLowerCase();return DATA.rows.filter(r=>r.group>=0&&(!q||[r.id,r.name,r.description].join(' ').toLowerCase().includes(q)))}
-function renderMatrix(){const rows=matrixRows();$('#match-count').textContent=`${rows.length} 条已归类场景`;$('#matrix').innerHTML='<table class="matrix"><thead><tr><th>操作任务 / 操作对象</th>'+DATA.objects.map(o=>`<th>${o}</th>`).join('')+'</tr></thead><tbody>'+DATA.groups.map((g,i)=>'<tr><th>'+g.name+'</th>'+DATA.objects.map((o,j)=>{let n=rows.filter(r=>r.group===i&&r.object===j).length;return `<td>${n?`<button data-matrix="${i},${j}" style="--strength:${Math.min(.32,.04+n*.01)}" class="${matrixCell&&matrixCell[0]===i&&matrixCell[1]===j?'matrix-selected':''}" aria-label="${g.name}，${o}，${n}条记录">${n}</button>`:'<span class="zero">—</span>'}</td>`}).join('')+'</tr>').join('')+'</tbody></table>';$$('[data-matrix]').forEach(b=>b.onclick=()=>{matrixCell=b.dataset.matrix.split(',').map(Number);renderMatrix();$('#matrix-detail').scrollIntoView({behavior:'smooth',block:'nearest'})});renderMatrixDetail(rows)}
-function renderMatrixDetail(rows){const el=$('#matrix-detail');el.hidden=!matrixCell;if(!matrixCell)return;let [g,o]=matrixCell,rs=rows.filter(r=>r.group===g&&r.object===o);el.innerHTML=`<div class="matrix-detail-heading"><span>${DATA.groups[g].name} · ${DATA.objects[o]} / ${rs.length} 条</span><button id="close-matrix">收起 ×</button></div>${rs.length?rs.map(rowMarkup).join(''):'<p class="empty">当前筛选条件下没有匹配记录。</p>'}`;$('#close-matrix').onclick=()=>{matrixCell=null;renderMatrix()};bindTaskButtons(el,true)}
-$('#branches').innerHTML=DATA.groups.map((g,i)=>`<div class="branch"><button class="family-link" data-branch-family="${i}">${g.name}<span>${g.en}</span></button><div class="branch-items">${EDITORIAL[i].branches.map((b,j)=>`<button data-branch="${i},${j}"><strong>${b[0]}</strong>${b[1]}</button>`).join('')}</div></div>`).join('');$$('[data-branch-family]').forEach(b=>b.onclick=()=>chooseFamily(+b.dataset.branchFamily,-1,true));$$('[data-branch]').forEach(b=>b.onclick=()=>{const [i,j]=b.dataset.branch.split(',').map(Number);chooseFamily(i,j,true)});
-const filmIds=['DS2026042304','DS2026081766','DS20261015282','DS20261020326'];$('#filmstrip').innerHTML=filmIds.map((id,i)=>{const r=DATA.rows.find(r=>r.id===id),m=MEDIA[id];return m?.poster?`<button data-task="${id}" aria-label="查看${esc(r.name)}"><img src="${esc(m.poster)}" alt="${esc(r.name)}现场画面"><span class="film-label"><small>OBSERVATION ${num(i)}</small>${esc(r.name)}</span></button>`:''}).join('');bindTaskButtons($('#filmstrip'),true);
-$('#prev').onclick=()=>chooseFamily((current+7)%8);$('#next').onclick=()=>chooseFamily((current+1)%8);$('#expand').onclick=()=>{expanded=!expanded;renderFamily()};$('#search').oninput=renderMatrix;$('#reset').onclick=()=>{$('#search').value='';matrixCell=null;renderMatrix()};$('#full').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen()}catch{$('#full').textContent='请用浏览器全屏'}};document.addEventListener('fullscreenchange',()=>$('#full').textContent=document.fullscreenElement?'退出全屏':'全屏展示');chooseFamily(2);renderMatrix();
+function bindTaskButtons(container,scroll=false) {
+  container.querySelectorAll('[data-task]').forEach(b=>b.onclick=()=>{
+    const r=DATA.rows.find(x=>x.id===b.dataset.task);
+    if(!r)return;
+    if(current!==r.group||scroll){current=r.group;subtype=-1;expanded=false}
+    selected=r;
+    if(scroll){
+      renderFamily();
+    }else{
+      renderCase();
+      container.querySelectorAll('[data-task]').forEach(row=>{
+        const active=row.dataset.task===r.id;
+        row.classList.toggle('active',active);
+        row.setAttribute('aria-pressed',String(active));
+      });
+    }
+    const target=scroll?$('#observatory'):$('#case-study');
+    target.scrollIntoView({block:'start'});
+    const heading=$('#case-study h4');
+    if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true})}
+  });
+}
+function renderTaskList(rs,searching=false) {
+  const videoCount=rs.filter(r=>MEDIA[r.id]?.type==='video').length;
+  const photoCount=rs.filter(r=>MEDIA[r.id]?.type==='image').length;
+  const count=rs.length-videoCount-photoCount;
+  const parts=[];
+  if(videoCount)parts.push(videoCount+' 项有视频');
+  if(photoCount)parts.push(photoCount+' 项有图片');
+  if(count)parts.push(count+' 项文字记录');
+  $('#task-media-summary').textContent=parts.join('  ·  ');
+  const sorted=rs.slice();
+  const active=sorted.findIndex(r=>r.id===selected?.id);
+  if(active>=6)sorted.unshift(...sorted.splice(active,1));
+  $('#task-list').innerHTML=(expanded?sorted:sorted.slice(0,6)).map(rowMarkup).join('');
+  if(!rs.length)$('#task-list').innerHTML='<p class="empty">未找到相关工序，请更换关键词。</p>';
+  bindTaskButtons($('#task-list'),searching);
+  $('#expand').hidden=rs.length<=6;
+  $('#expand').setAttribute('aria-expanded',String(expanded));
+  $('#expand').textContent=expanded?'收起任务列表 −':`展开全部 ${rs.length} 条任务 +`;
+}
+// Counts are derived from the full snapshot. Equal angular intervals represent
+// observed pairs. Only the radial extent encodes a count, on a linear scale.
+function renderMatrix(){
+  const grid=byFamily.map(rs=>DATA.objects.map((_,j)=>rs.filter(r=>r.object===j).length));
+  const columns=DATA.objects.map((_,j)=>grid.reduce((sum,row)=>sum+row[j],0));
+  const cells=grid.flat(),peak=Math.max(1,...cells);
+  const total=classified.length,covered=cells.filter(Boolean).length;
+  const palette=[
+    ['#365b80','#85a6c4'],['#ac7137','#dca860'],
+    ['#26766f','#70b2a6'],['#96544c','#cb8981'],
+    ['#64608a','#a19ac0'],['#557744','#94b37d'],
+    ['#3c748c','#82b4c6'],['#8c6e55','#bfa083']
+  ];
+  const radians=d=>d*Math.PI/180;
+  const point=(angle,r)=>[r*Math.sin(radians(angle)),-r*Math.cos(radians(angle))].map(d=>+d.toFixed(3)).join(' ');
+  const sector=(a,b,r1,r2)=>{
+    const large=b-a>180?1:0;
+    return `M${point(a,r1)} L${point(a,r2)} A${r2} ${r2} 0 ${large} 1 ${point(b,r2)} L${point(b,r1)} A${r1} ${r1} 0 ${large} 0 ${point(a,r1)} Z`;
+  };
+  const gap=3,step=(360-DATA.groups.length*gap)/Math.max(1,covered);
+  const base=145,unit=166/peak;
+  let next=gap/2;
+  const bands=grid.map((row,i)=>{
+    const first=next,colors=palette[i];
+    const bars=row.map((n,j)=>{
+      if(!n)return '';
+      const a=next+.36,b=next+step-.36,mid=(a+b)/2;
+      next+=step;
+      const tip=base+n*unit;
+      const left=mid>180;
+      const x=(left?-1:1)*(tip+7);
+      const object=esc(DATA.objects[j]);
+      const label=left?`<tspan class="radial-qty">${n}</tspan>  ${object}`:`${object}  <tspan class="radial-qty">${n}</tspan>`;
+      return `<g data-object="${j}" data-n="${n}">
+        <path d="${sector(a,b,base,tip)}" fill="${colors[1]}"/>
+        <path d="${sector(a,b,tip-Math.min(3.2,n*unit),tip)}" fill="${colors[0]}"/>
+        <text class="radial-label" transform="rotate(${mid+(left?90:-90)})" x="${x}" y="0" text-anchor="${left?'end':'start'}" dy=".355em">${label}</text>
+      </g>`;
+    }).join('');
+    const last=next;
+    next+=gap;
+    if(first===last)return '';
+    return `<g data-sector="${i}">
+      <path d="${sector(first,last,77,136)}" fill="${colors[0]}"/>
+      <text transform="translate(${point((first+last)/2,107)})" class="radial-id" text-anchor="middle" dy=".35em">${num(i)}</text>
+      ${bars}
+    </g>`;
+  }).join('');
+  const graphic=`<svg xmlns="http://www.w3.org/2000/svg" class="coverage-radial" viewBox="-335 -373 730 746" role="img" aria-labelledby="wheel-title wheel-desc">
+    <title id="wheel-title">工业工序分布，按任务族和操作对象分组</title>
+    <desc id="wheel-desc">${total} 条工序，${covered} 种组合。内环编号对应表中任务族，外圈按工序数量等比例绘制。详细数值见附表。</desc>
+    ${bands}
+    <text text-anchor="middle" class="radial-total" y="5">${total}</text>
+    <text text-anchor="middle" class="radial-unit" y="35">工序总数</text>
+  </svg>`;
+  const cell=n=>n?`<td class="hm-n">${n}</td>`:'<td class="zero" aria-label="0">—</td>';
+  const breaks=['精密与总成|装配','锁附与紧固','绕线布线|与柔性成形','焊接与涂覆','加工与|表面修整','检测与测试','设备操控|与上下料','包装与|物料流转'];
+  const family=i=>breaks[i]?.replace('|','')===DATA.groups[i].name?breaks[i].split('|').map(esc).join('<wbr>'):esc(DATA.groups[i].name);
+  const head=DATA.objects.map(o=>`<th scope="col">${esc(o.slice(0,2))}<br>${esc(o.slice(2))}</th>`).join('');
+  const body=grid.map((row,i)=>`<tr>
+    <th scope="row"><span class="hm-key" style="--family:${palette[i][0]}"><i>${num(i)}</i><span>${family(i)}</span></span></th>
+    ${row.map(cell).join('')}
+    <td class="hm-sum">${byFamily[i].length}</td>
+  </tr>`).join('');
+  $('#coverage-summary').textContent=`${total} 条工序，覆盖 ${covered} 种组合`;
+  $('#matrix').innerHTML=`<div class="radial-plot">${graphic}</div>
+   <div class="coverage-index">
+    <table class="hm-grid" aria-label="各任务族在不同操作对象上的工序数量" aria-describedby="coverage-note">
+      <thead><tr><th scope="col">操作任务族</th>${head}<th scope="col">合计</th></tr></thead>
+      <tbody>${body}</tbody>
+      <tfoot><tr><th scope="row">合计</th>${columns.map(n=>`<td>${n}</td>`).join('')}<td>${total}</td></tr></tfoot>
+    </table>
+   </div>`;
+}
+$('#branches').innerHTML=DATA.groups.map((g,i)=>`<div class="branch"><button class="family-link" data-branch-family="${i}">${g.name}<span>${g.en}</span></button><div class="branch-items">${EDITORIAL[i].branches.map((b,j)=>`<button data-branch="${i},${j}"><strong>${b[0]} <small>${byFamily[i].filter(r=>r.branch===j).length}</small></strong>${b[1]}</button>`).join('')}</div></div>`).join('');$$('[data-branch-family]').forEach(b=>b.onclick=()=>chooseFamily(+b.dataset.branchFamily,-1,true));$$('[data-branch]').forEach(b=>b.onclick=()=>{const [i,j]=b.dataset.branch.split(',').map(Number);chooseFamily(i,j,true)});
+const films=[
+  ['DS2026042304','组装上滚针轴承'],
+  ['DS20260915161','线束盘线收圈'],
+  ['DS20261015282','前叉/车把装配'],
+  ['DS2026050820','电源接口接线'],
+  ['DS20260929212','螺丝锁附'],
+  ['DS2026050827','电路板视检'],
+  ['DS20260929214','泡棉取模'],
+  ['DS20261012229','配件包装'],
+  ['DS20261026337','三轮车控制器组装'],
+  ['DS20261012225','喷嘴压紧'],
+  ['DS20260915162','线束剥皮压接'],
+  ['DS20261113372','柔性线束排线'],
+  ['DS20260929213','注塑件修边'],
+  ['DS20261022334','整车调试'],
+  ['DS20261008217','断路器装配'],
+  ['DS20261014257','车架铭牌安装']
+];
+$('#film-caption-count').textContent=films.length+' 项工序 · 5 秒循环';
+$('#filmstrip').innerHTML=films.map(([id,title],i)=>{
+  const m=MEDIA[id],caption=esc(title);
+  return `<button type="button" data-task="${id}" aria-label="放大查看${caption}动图" aria-haspopup="dialog">
+    <img src="${esc(m.poster)}" data-still="${esc(m.poster)}" data-animated="${esc(m.loop)}" alt="${caption}" decoding="async">
+    <span class="film-label"><small>OBSERVATION ${num(i)}</small>${caption}</span>
+  </button>`;
+}).join('');
+function openFieldTask(id){
+  const r=DATA.rows.find(row=>row.id===id);
+  if(!r)return;
+  current=r.group;subtype=-1;expanded=false;selected=r;
+  renderFamily();
+  $('#case-study').scrollIntoView({block:'start'});
+  const heading=$('#case-study h4');
+  if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true})}
+}
+$('#prev').onclick=()=>chooseFamily((current+7)%8);$('#next').onclick=()=>chooseFamily((current+1)%8);$('#expand').onclick=()=>{expanded=!expanded;renderSearch()};$('#full').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen()}catch{$('#full').textContent='请用浏览器全屏'}};document.addEventListener('fullscreenchange',()=>$('#full').textContent=document.fullscreenElement?'退出全屏':'全屏展示');chooseFamily(current);renderMatrix();
 
 $('#action-distribution-root').innerHTML=actionDistributionMarkup();bindActionDistribution();
