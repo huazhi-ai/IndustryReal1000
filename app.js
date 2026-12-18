@@ -294,6 +294,10 @@ function renderMatrix(){
   };
   const gap=3,step=(360-DATA.groups.length*gap)/Math.max(1,covered);
   const base=145,unit=166/peak;
+  const scopeName=(i,j)=>[DATA.groups[i]?.name,DATA.objects[j]].filter(Boolean).join(' · ')||'全部工序';
+  const control=(i,j,n)=>`data-coverage="${i}:${j}" aria-label="查看${esc(scopeName(i,j))}，共 ${n} 条工序" aria-controls="coverage-detail" aria-expanded="false"`;
+  const hit=(i,j,n)=>`role="button" tabindex="0" ${control(i,j,n)}`;
+  const button=(i,j,n,label=n)=>n?`<button type="button" ${control(i,j,n)}>${label}</button>`:label;
   let next=gap/2;
   const bands=grid.map((row,i)=>{
     const first=next,colors=palette[i];
@@ -306,9 +310,10 @@ function renderMatrix(){
       const x=(left?-1:1)*(tip+7);
       const object=esc(DATA.objects[j]);
       const label=left?`<tspan class="radial-qty">${n}</tspan>  ${object}`:`${object}  <tspan class="radial-qty">${n}</tspan>`;
-      return `<g data-object="${j}" data-n="${n}">
+      return `<g data-object="${j}" data-n="${n}" ${hit(i,j,n)}>
         <path d="${sector(a,b,base,tip)}" fill="${colors[1]}"/>
         <path d="${sector(a,b,tip-Math.min(3.2,n*unit),tip)}" fill="${colors[0]}"/>
+        <path d="${sector(a,b,140,tip+7+DATA.objects[j].length*19+32)}" fill="transparent"/>
         <text class="radial-label" transform="rotate(${mid+(left?90:-90)})" x="${x}" y="0" text-anchor="${left?'end':'start'}" dy=".355em">${label}</text>
       </g>`;
     }).join('');
@@ -316,36 +321,115 @@ function renderMatrix(){
     next+=gap;
     if(first===last)return '';
     return `<g data-sector="${i}">
-      <path d="${sector(first,last,77,136)}" fill="${colors[0]}"/>
-      <text transform="translate(${point((first+last)/2,107)})" class="radial-id" text-anchor="middle" dy=".35em">${num(i)}</text>
+      <g ${hit(i,-1,byFamily[i].length)}>
+        <path d="${sector(first,last,77,136)}" fill="${colors[0]}"/>
+        <text transform="translate(${point((first+last)/2,107)})" class="radial-id" text-anchor="middle" dy=".35em">${num(i)}</text>
+      </g>
       ${bars}
     </g>`;
   }).join('');
-  const graphic=`<svg xmlns="http://www.w3.org/2000/svg" class="coverage-radial" viewBox="-335 -373 730 746" role="img" aria-labelledby="wheel-title wheel-desc">
+  const graphic=`<svg xmlns="http://www.w3.org/2000/svg" class="coverage-radial" viewBox="-335 -373 730 746" role="group" aria-labelledby="wheel-title" aria-describedby="wheel-desc">
     <title id="wheel-title">工业工序分布，按任务族和操作对象分组</title>
     <desc id="wheel-desc">${total} 条工序，${covered} 种组合。内环编号对应表中任务族，外圈按工序数量等比例绘制。详细数值见附表。</desc>
     ${bands}
-    <text text-anchor="middle" class="radial-total" y="5">${total}</text>
-    <text text-anchor="middle" class="radial-unit" y="35">工序总数</text>
+    <g ${hit(-1,-1,total)}>
+      <circle r="73" fill="transparent"/>
+      <text text-anchor="middle" class="radial-total" y="5">${total}</text>
+      <text text-anchor="middle" class="radial-unit" y="35">工序总数</text>
+    </g>
   </svg>`;
-  const cell=n=>n?`<td class="hm-n">${n}</td>`:'<td class="zero" aria-label="0">—</td>';
   const breaks=['精密与总成|装配','锁附与紧固','绕线布线|与柔性成形','焊接与涂覆','加工与|表面修整','检测与测试','设备操控|与上下料','包装与|物料流转'];
   const family=i=>breaks[i]?.replace('|','')===DATA.groups[i].name?breaks[i].split('|').map(esc).join('<wbr>'):esc(DATA.groups[i].name);
-  const head=DATA.objects.map(o=>`<th scope="col">${esc(o.slice(0,2))}<br>${esc(o.slice(2))}</th>`).join('');
-  const body=grid.map((row,i)=>`<tr>
-    <th scope="row"><span class="hm-key" style="--family:${palette[i][0]}"><i>${num(i)}</i><span>${family(i)}</span></span></th>
-    ${row.map(cell).join('')}
-    <td class="hm-sum">${byFamily[i].length}</td>
+  const head=DATA.objects.map((o,j)=>`<th scope="col">${button(-1,j,columns[j],esc(o.slice(0,2))+'<br>'+esc(o.slice(2)))}</th>`).join('');
+  const body=grid.map((row,i)=>`<tr style="--family:${palette[i][0]}">
+    <th scope="row">${button(i,-1,byFamily[i].length,`<span class="hm-key"><i>${num(i)}</i><span>${family(i)}</span></span>`)}</th>
+    ${row.map((n,j)=>n?`<td class="hm-n">${button(i,j,n)}</td>`:'<td class="zero" aria-label="0">—</td>').join('')}
+    <td class="hm-sum">${button(i,-1,byFamily[i].length)}</td>
   </tr>`).join('');
   $('#coverage-summary').textContent=`${total} 条工序，覆盖 ${covered} 种组合`;
   $('#matrix').innerHTML=`<div class="radial-plot">${graphic}</div>
    <div class="coverage-index">
+    <p id="coverage-readout">选择图中的扇区或表中的数字，查看对应工序。</p>
     <table class="hm-grid" aria-label="各任务族在不同操作对象上的工序数量" aria-describedby="coverage-note">
       <thead><tr><th scope="col">操作任务族</th>${head}<th scope="col">合计</th></tr></thead>
       <tbody>${body}</tbody>
-      <tfoot><tr><th scope="row">合计</th>${columns.map(n=>`<td>${n}</td>`).join('')}<td>${total}</td></tr></tfoot>
+      <tfoot><tr><th scope="row">合计</th>${columns.map((n,j)=>`<td>${button(-1,j,n)}</td>`).join('')}<td>${button(-1,-1,total)}</td></tr></tfoot>
     </table>
    </div>`;
+  bindCoverage(scopeName);
+}
+// A negative index denotes the corresponding margin (all families or all objects).
+function bindCoverage(scopeName){
+  const figure=$('.coverage-figure'),detail=$('#coverage-detail'),readout=$('#coverage-readout');
+  const hint=readout.textContent,controls=[...figure.querySelectorAll('[data-coverage]')];
+  const scopes=new Map();
+  for(const el of controls){
+    const key=el.dataset.coverage;
+    if(scopes.has(key))continue;
+    const [i,j]=key.split(':').map(Number);
+    const rows=(i<0?classified:byFamily[i]).filter(r=>j<0||r.object===j);
+    scopes.set(key,{i,j,rows,name:scopeName(i,j)});
+  }
+  const scopeOf=el=>el&&scopes.get(el.dataset.coverage);
+  let active=null,origin=null,preview=null;
+  function paint(){
+    const target=preview||active;
+    readout.textContent=target?`${target.name}　${target.rows.length} 条工序`:hint;
+    for(const el of controls){
+      const scope=scopeOf(el),{i,j}=scope;
+      const match=target&&(target.i<0||target.i===i)&&(target.j<0||target.j===j);
+      const axis=target&&target.i>=0&&target.j>=0&&
+        ((i===target.i&&j<0)||(j===target.j&&i<0));
+      el.classList.toggle('is-highlighted',!!match);
+      el.classList.toggle('is-related',!!axis);
+      el.classList.toggle('is-selected',scope===active);
+      el.setAttribute('aria-expanded',String(scope===active));
+    }
+  }
+  function collapse(){
+    active=preview=null;
+    detail.hidden=true;
+    detail.replaceChildren();
+    paint();
+    origin?.focus({preventScroll:true});
+    origin=null;
+  }
+  function select(el){
+    const scope=scopeOf(el);
+    if(scope===active){origin=el;collapse();return}
+    active=scope;origin=el;preview=null;
+    paint();
+    const rows=scope.rows.slice().sort((a,b)=>mediaRank(a)-mediaRank(b));
+    detail.innerHTML=`<div class="distribution-detail-heading">
+      <div><strong>${esc(scope.name)}</strong><span>${rows.length} 条工序</span></div>
+      <button type="button" aria-label="收起对应工序">收起 ×</button>
+    </div>
+    <div class="distribution-task-list">${rows.map(r=>`<button type="button" data-coverage-task="${esc(r.id)}">
+      <span>${esc(r.name)}<small>${esc(r.id)} · ${esc(DATA.groups[r.group].name)} · ${esc(DATA.objects[r.object])}</small></span>
+      <em>${['实拍视频','图片','文字记录'][mediaRank(r)]}</em><span aria-hidden="true">↗</span>
+    </button>`).join('')}</div>`;
+    detail.hidden=false;
+    const close=detail.querySelector('button');
+    close.onclick=collapse;
+    detail.querySelectorAll('[data-coverage-task]').forEach(b=>b.onclick=()=>openFieldTask(b.dataset.coverageTask));
+    if(el.matches(':focus-visible'))close.focus({preventScroll:true});
+    detail.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth',block:'nearest'});
+  }
+  function highlight(scope){
+    if(preview!==scope){preview=scope;paint()}
+  }
+  for(const el of controls){
+    // A scroll after selection can move another bar under a stationary pointer.
+    el.onpointermove=e=>{if(e.pointerType!=='touch')highlight(scopeOf(el))};
+    el.onpointerleave=()=>highlight(null);
+    el.onfocus=()=>{if(el.matches(':focus-visible'))highlight(scopeOf(el))};
+    el.onblur=()=>highlight(null);
+    el.onclick=()=>select(el);
+    if(el instanceof SVGElement)el.onkeydown=e=>{
+      if(e.key==='Enter'||e.key===' '){e.preventDefault();if(!e.repeat)select(el)}
+    };
+  }
+  figure.onkeydown=e=>{if(e.key==='Escape'&&active){e.preventDefault();collapse()}};
 }
 $('#branches').innerHTML=DATA.groups.map((g,i)=>`<div class="branch"><button class="family-link" data-branch-family="${i}">${g.name}<span>${g.en}</span></button><div class="branch-items">${EDITORIAL[i].branches.map((b,j)=>`<button data-branch="${i},${j}"><strong>${b[0]} <small>${byFamily[i].filter(r=>r.branch===j).length}</small></strong>${b[1]}</button>`).join('')}</div></div>`).join('');$$('[data-branch-family]').forEach(b=>b.onclick=()=>chooseFamily(+b.dataset.branchFamily,-1,true));$$('[data-branch]').forEach(b=>b.onclick=()=>{const [i,j]=b.dataset.branch.split(',').map(Number);chooseFamily(i,j,true)});
 const films=[
